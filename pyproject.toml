@@ -1,0 +1,28 @@
+[project]
+name = "nepal-roads"
+version = "0.1.0"
+description = "Existing and newly built roads in Nepal from OSM + Sentinel-2"
+authors = [
+    { name = "Pratik Neupane", email = "59110260+l3-h6@users.noreply.github.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "earthengine-api>=1.7.57",
+    "geopandas>=1.2.1",
+    "numpy>=2.5.5",
+    "pandas>=3.1.2",
+    "pyarrow>=26.0.1",
+    "pyogrio>=0.13.0",
+    "rasterio>=1.5.2",
+    "shapely>=2.2.0",
+    "torch>=2.16.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.16,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

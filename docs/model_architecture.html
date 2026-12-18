@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>U-Net road model</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#13242e,#e8efe9);--sea:light-dark(#bfe3ee,#173847);--brown:light-dark(#a8551b,#e0955c);--road:light-dark(#d6127e,#ff5aa8);--muted:light-dark(#4d5d66,#a9b8bf);--line:light-dark(#d9dccd,#24414f)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Overpass,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header.band{background:var(--sea)}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.05;margin:0 0 12px;font-weight:800}
+h2{font-size:26px;line-height:1.15;margin:0 0 14px;font-weight:800}
+p{max-width:70ch;margin:0 0 12px}
+.lead{font-size:18px}
+.note{font-size:14px;color:var(--muted)}
+.figs{display:flex;flex-wrap:wrap;gap:12px 40px;margin-top:18px}
+.figs div{font-size:14px;color:var(--muted)}
+.figs b{display:block;font-size:30px;color:var(--ink);line-height:1.1}
+figure{margin:0}
+.diagram{overflow-x:auto}
+svg.unet{width:100%;min-width:640px;height:auto;display:block;color:var(--ink)}
+figcaption{font-size:14px;color:var(--muted);margin-top:8px;max-width:80ch}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--muted)}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+ol.steps{list-style:none;padding:0;margin:0;display:grid;gap:10px}
+ol.steps li{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+ol.steps b{color:var(--brown)}
+.k{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.alt{background:light-dark(#f1f2e6,#102530)}
+code{font-size:14px;overflow-wrap:anywhere}
+.bar{height:10px;background:var(--brown);border-radius:2px}
+@media(max-width:600px){ol.steps li{grid-template-columns:1fr}table{font-size:13px}}
+</style>
+</head>
+<body>
+
+<header class="band">
+<div class="wrap">
+<h1>A 4-level U-Net that turns 8 satellite and terrain bands into a road probability map</h1>
+<p class="lead">Trained on OpenStreetMap roads in Kaski and Bajhang, tested by cross-validation. Code: <code>src/nepal_roads/chips.py</code>, <code>train.py</code>, <code>predict.py</code>.</p>
+<div class="figs">
+<div><b>8</b>input bands</div>
+<div><b>7.76 M</b>trainable parameters</div>
+<div><b>10 m</b>pixel, 256 px training crops</div>
+<div><b>4 GB</b>GPU target (GTX 1650)</div>
+</div>
+<p class="note" style="margin-top:14px">Status 2026-12-19: code written, tiles downloading, not trained yet. This page describes the design only, with no results.</p>
+</div>
+</header>
+
+<section class="band">
+<div class="wrap">
+<figure>
+<div class="diagram">
+<svg class="unet" viewBox="0 0 1060 480" role="img" aria-label="U-Net: an 8-band 256 by 256 tile goes down four encoder levels to a 512-channel bottleneck at 16 by 16, back up four decoder levels joined to the encoder by skip connections, and ends in a one-channel road probability map at full resolution.">
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="arb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--brown)"/></marker>
+</defs>
+<g font-size="12" fill="currentColor">
+<!-- input band stack -->
+<g id="stack"></g>
+<text x="20" y="160" font-weight="600">Input 8 × 256 × 256</text>
+<line x1="100" y1="88" x2="128" y2="88" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+
+<!-- skips -->
+<g stroke="var(--brown)" stroke-width="1.5" stroke-dasharray="6 4" fill="none">
+<line x1="200" y1="88" x2="798" y2="88" marker-end="url(#arb)"/>
+<line x1="270" y1="178" x2="728" y2="178" marker-end="url(#arb)"/>
+<line x1="340" y1="268" x2="658" y2="268" marker-end="url(#arb)"/>
+<line x1="410" y1="358" x2="588" y2="358" marker-end="url(#arb)"/>
+</g>
+<text x="500" y="80" text-anchor="middle" fill="var(--brown)">skip: copy and concatenate</text>
+
+<!-- down / up arrows -->
+<g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#ar)">
+<line x1="165" y1="116" x2="222" y2="148"/><line x1="235" y1="206" x2="292" y2="238"/>
+<line x1="305" y1="296" x2="362" y2="328"/><line x1="375" y1="386" x2="455" y2="402"/>
+<line x1="555" y1="402" x2="612" y2="388"/><line x1="625" y1="330" x2="682" y2="298"/>
+<line x1="695" y1="240" x2="752" y2="208"/><line x1="765" y1="150" x2="822" y2="118"/>
+</g>
+<text x="150" y="146" text-anchor="end">max-pool ½</text>
+<text x="590" y="420">up-conv ×2</text>
+
+<g id="boxes"></g>
+
+<!-- head and output -->
+<line x1="870" y1="88" x2="898" y2="88" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+<rect x="900" y="68" width="44" height="40" rx="4" fill="var(--bg)" stroke="currentColor"/>
+<text x="922" y="92" text-anchor="middle">1×1</text>
+<line x1="944" y1="88" x2="962" y2="88" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+<rect x="964" y="40" width="88" height="96" rx="4" fill="var(--bg)" stroke="var(--road)" stroke-width="2"/>
+<path d="M972 126 C990 100 1000 96 1012 80 S1036 56 1046 48" stroke="var(--road)" stroke-width="3" fill="none"/>
+<path d="M990 44 C996 70 1020 92 1044 120" stroke="var(--road)" stroke-width="2" fill="none" opacity=".55"/>
+<text x="1008" y="156" text-anchor="middle" font-weight="600">Road probability</text>
+<text x="1008" y="172" text-anchor="middle">1 × 256 × 256</text>
+<text x="1008" y="188" text-anchor="middle">sigmoid, 0 to 1</text>
+</g>
+</svg>
+</div>
+<figcaption>Each box is two 3×3 convolutions with batch norm and ReLU; the label shows channels × height × width for a 256 px training crop (prediction runs on whole 512 px tiles, so every size doubles). The dashed links carry fine detail from the encoder to the decoder, which is what lets a 10 m model keep 1–2 px wide roads.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band alt">
+<div class="wrap grid">
+<div>
+<h2>Inputs: six Sentinel-2 bands plus elevation and slope</h2>
+<div class="scroll"><table>
+<thead><tr><th>Band</th><th>Source</th><th>Scaled by</th></tr></thead>
+<tbody id="inputs"></tbody>
+</table></div>
+<p class="note" style="margin-top:10px">Sentinel-2: Oct–Dec 2025 median, Cloud Score+ ≥ 0.6, same filter as the dating pipeline. Elevation: Copernicus GLO-30 (2024 release), resampled to the 10 m grid. Fixed scales, no per-district statistics, so the test district is treated exactly like the training one. <code>--drop elev slope</code> removes the terrain bands for the ablation.</p>
+</div>
+<div>
+<h2>Labels: OSM roads drawn onto the same 10 m grid</h2>
+<div class="scroll"><table>
+<thead><tr><th>Value</th><th>Meaning</th><th>Used as</th></tr></thead>
+<tbody id="labels"></tbody>
+</table></div>
+<p class="note" style="margin-top:10px">Roads are burned in with <code>all_touched</code>, so a road is 1–2 px wide. Foot trails (footway, path, steps…) are not roads. A road missing from OSM is labelled 0: that is the main source of label noise.</p>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>Training: random crops, weighted loss, fixed schedule</h2>
+<ol class="steps" id="steps"></ol>
+</div>
+</section>
+
+<section class="band alt">
+<div class="wrap grid">
+<div>
+<h2>Testing: two kinds of cross-validation</h2>
+<ol class="steps" id="cv"></ol>
+</div>
+<div>
+<h2>Scoring allows 2 px of misalignment</h2>
+<p>OSM lines are often a pixel or two off the road in the image, so exact pixel matching would punish correct predictions.</p>
+<ol class="steps" id="metrics"></ol>
+<p class="note">Precision is pessimistic: OSM is incomplete, so some "false positives" are real unmapped roads. Check the <code>*_prob.tif</code> maps by eye before reading too much into it.</p>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>Where the 7.76 M parameters sit: mostly in the bottleneck</h2>
+<div class="scroll"><table>
+<thead><tr><th>Layer</th><th>Channels in → out</th><th>Size (256 crop)</th><th class="n">Parameters</th><th style="width:30%">Share</th></tr></thead>
+<tbody id="layers"></tbody>
+</table></div>
+<p class="note" style="margin-top:10px">Counted from the code: two 3×3 convs + two batch norms per block, 2×2 transposed convs for upsampling, one 1×1 head. <code>--base 16</code> would cut this to about a quarter.</p>
+</div>
+</section>
+
+<section class="band alt">
+<div class="wrap">
+<h2>Known limits and open choices</h2>
+<ol class="steps" id="limits"></ol>
+</div>
+</section>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const bands = [['B2','#3b6fd8','Blue, 10 m'],['B3','#3fa35b','Green, 10 m'],['B4','#d64545','Red, 10 m'],['B8','#8a4fc9','Near infrared, 10 m'],
+  ['B11','#b07a3a','Shortwave IR 1, 20 m'],['B12','#7d5530','Shortwave IR 2, 20 m'],['elev','#7a8a7a','Copernicus DEM, 30 m'],['slope','#a8551b','Slope from the DEM']];
+const scale = {B2:'× 5',B3:'× 5',B4:'× 5',B8:'× 3',B11:'× 3',B12:'× 3',elev:'÷ 3000 m',slope:'÷ 45°'};
+$('stack').innerHTML = bands.map(([b,c],i) =>
+  `<rect x="20" y="${40+i*12}" width="56" height="11" fill="${c}"/><text x="80" y="${49+i*12}" font-size="10">${b}</text>`).join('');
+$('inputs').innerHTML = bands.map(([b,c,s]) =>
+  `<tr><td><span class="k" style="background:${c}"></span>${b}</td><td>${s}</td><td>${scale[b]}</td></tr>`).join('');
+
+const boxes = [
+  [130,60,'enc 1','32 × 256²','sea'],[200,150,'enc 2','64 × 128²','sea'],[270,240,'enc 3','128 × 64²','sea'],[340,330,'enc 4','256 × 32²','sea'],
+  [450,404,'bottleneck','512 × 16²','brown',105],
+  [590,330,'dec 4','256 × 32²','bg'],[660,240,'dec 3','128 × 64²','bg'],[730,150,'dec 2','64 × 128²','bg'],[800,60,'dec 1','32 × 256²','bg']];
+$('boxes').innerHTML = boxes.map(([x,y,t,s,f,w=70]) =>
+  `<rect x="${x}" y="${y}" width="${w}" height="56" rx="4" fill="var(--${f})" fill-opacity="${f==='brown'?0.25:1}" stroke="currentColor"/>
+   <text x="${x+w/2}" y="${y+23}" text-anchor="middle" font-weight="600">${t}</text>
+   <text x="${x+w/2}" y="${y+41}" text-anchor="middle">${s}</text>`).join('');
+
+$('labels').innerHTML = [['0','No OSM road','negative'],['1','Major: motorway … tertiary (+ links)','road'],['2','Minor: unclassified, residential, service, road…','road'],
+  ['3','Track (many earthen dozer roads are tagged this way)','road'],['255','Outside the district, or no cloud-free pixel','ignored in loss and metrics']]
+  .map(r => `<tr>${r.map(esc).map(c=>`<td>${c}</td>`).join('')}</tr>`).join('');
+
+const li = rows => rows.map(([a,b]) => `<li><b>${esc(a)}</b><span>${esc(b)}</span></li>`).join('');
+$('steps').innerHTML = li([
+  ['Tiles','512 × 512 px GeoTIFFs (5.12 km), one per grid square touching the district; 9 bands (8 inputs + label).'],
+  ['Crops','Random 256 × 256 windows read from disk (RAM is tight). Crops under 30% valid are skipped; crops with no road are kept only 30% of the time, because roads are about 1–3% of pixels.'],
+  ['Augmentation','Random horizontal flip and 0/90/180/270° rotation. Slope and reflectance do not depend on orientation.'],
+  ['Loss','Weighted binary cross-entropy (road pixels × 5) plus soft Dice, both only over valid pixels. All three road classes count as "road".'],
+  ['Optimiser','AdamW, learning rate 1e-3 with a one-cycle schedule, weight decay 1e-4.'],
+  ['Schedule','20 epochs × 250 batches × 8 crops = 40,000 crops per fold. Full precision (fp16 gives NaN on GTX 16xx cards).'],
+  ['No early stopping','The test fold is never used to pick an epoch, so its score is an honest out-of-sample number.'],
+]);
+$('cv').innerHTML = li([
+  ['--cv district','Train on Kaski, test on all of Bajhang, then the reverse. This is the real question: does a model from a well-mapped district carry over?'],
+  ['--cv blocks','Tiles grouped into 2 × 2 blocks (about 10 km), blocks shuffled into k = 5 folds across both districts. Blocks stop the same road sitting in both train and test.'],
+  ['--cv none','Train on everything given and save model.pt for predict.py on a new district.'],
+]);
+$('metrics').innerHTML = li([
+  ['Recall','Share of OSM road pixels with a predicted road within 2 px (20 m). Reported per class: major, minor, track.'],
+  ['Precision','Share of predicted road pixels within 2 px of an OSM road.'],
+  ['F1','Harmonic mean of the two, at a 0.5 probability threshold.'],
+]);
+
+const layers = [
+  ['enc 1','8 → 32','256²',11648],['enc 2','32 → 64','128²',55552],['enc 3','64 → 128','64²',221696],['enc 4','128 → 256','32²',885760],
+  ['bottleneck','256 → 512','16²',3540992],
+  ['up-conv + dec 4','512 → 256','32²',524544+1770496],['up-conv + dec 3','256 → 128','64²',131200+442880],
+  ['up-conv + dec 2','128 → 64','128²',32832+110848],['up-conv + dec 1','64 → 32','256²',8224+27776],['head 1×1','32 → 1','256²',33]];
+const total = layers.reduce((s,l) => s + l[3], 0);
+$('layers').innerHTML = layers.map(([n,c,s,p]) =>
+  `<tr><td>${n}</td><td>${c}</td><td>${s}</td><td class="n">${p.toLocaleString('en')}</td><td><div class="bar" style="width:${(100*p/3540992).toFixed(1)}%"></div></td></tr>`).join('')
+  + `<tr><td><b>Total</b></td><td></td><td></td><td class="n"><b>${total.toLocaleString('en')}</b></td><td></td></tr>`;
+
+$('limits').innerHTML = li([
+  ['Narrow roads','Dozer roads are 3–5 m wide, under one 10 m pixel. Expect the track recall to be the weakest number.'],
+  ['Label noise','Unmapped roads are labelled as background, so the model is partly taught that real roads are not roads. A positive-unlabelled loss is the next thing to try.'],
+  ['Absolute elevation','May let the model learn "Kaski heights" rather than roads. Compare with --drop elev.'],
+  ['Untuned','Input scales, the ×5 road weight and the 0.5 threshold are first guesses.'],
+  ['One season','A single Oct–Dec 2025 composite; no time series in the model yet.'],
+  ['Baselines missing','No bareness-threshold baseline and no comparison with Microsoft road detections yet.'],
+]);
+}
+</script>
+</body>
+</html>
