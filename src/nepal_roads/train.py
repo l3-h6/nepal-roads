@@ -227,6 +227,7 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--tol", type=int, default=2)
     ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--resume", action="store_true", help="skip folds already in this run's metrics.csv")
     a = ap.parse_args()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -245,8 +246,12 @@ def main():
         print(f"-> {out / 'model.pt'}")
         return
 
-    rows = []
+    old = out / "metrics.csv"
+    rows = pd.read_csv(old).to_dict("records") if a.resume and old.exists() else []
     for fold in sorted(tiles.fold.unique()):
+        if any(r["fold"] == fold for r in rows):
+            print(f"fold {fold}: already in {old}, skipping")
+            continue
         test = tiles[tiles.fold == fold]
         print(f"fold {fold}: train {len(tiles) - len(test)} tiles, test {len(test)} ({', '.join(test.district.unique())})")
         model = train(list(tiles.file[tiles.fold != fold]), inputs, a, dev)

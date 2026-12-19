@@ -46,6 +46,8 @@ uv run python -m nepal_roads.train --districts kaski bajhang --cv blocks --k 5  
 uv run python -m nepal_roads.train --districts kaski --cv none                     # final model
 uv run python -m nepal_roads.predict --model data/out/unet/none_kaski/model.pt --district bajhang
 ```
+On Google Colab (free T4): open [colab/nepal_roads_unet.ipynb](https://colab.research.google.com/github/l3-h6/nepal-roads/blob/main/colab/nepal_roads_unet.ipynb) and Run all; it keeps tiles and results in Google Drive and resumes after a disconnect (`--resume`).
+
 Results: `data/out/unet/<run>/metrics.csv` and `*_prob.tif` maps. See the docstring in `train.py` for what the metrics mean.
 
 ## Licence
