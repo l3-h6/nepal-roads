@@ -72,8 +72,9 @@ def prep(x: np.ndarray, inputs) -> np.ndarray:
 class Crops(torch.utils.data.Dataset):
     """Random crops from random tiles. Crops without a road are kept only 30% of the time (roads are ~1-3% of pixels)."""
 
-    def __init__(self, files, inputs, crop=256, n=4000):
+    def __init__(self, files, inputs, crop=256, n=4000, cache=False):
         self.files, self.inputs, self.crop, self.n = files, inputs, crop, n
+        self.cache = {f: read_tile(f) for f in files} if cache else None  # ~10 MB per tile; avoids a file open per crop
 
     def __len__(self):
         return self.n
@@ -82,8 +83,11 @@ class Crops(torch.utils.data.Dataset):
         for _ in range(20):
             f = random.choice(self.files)
             r, c = random.randrange(TILE - self.crop + 1), random.randrange(TILE - self.crop + 1)
-            with rasterio.open(f) as src:
-                a = src.read(window=Window(c, r, self.crop, self.crop))
+            if self.cache is not None:
+                a = self.cache[f][:, r:r + self.crop, c:c + self.crop]
+            else:
+                with rasterio.open(f) as src:
+                    a = src.read(window=Window(c, r, self.crop, self.crop))
             lab = a[-1].astype("uint8")
             if (lab != IGNORE).mean() < 0.3 or ((lab == 0) | (lab == IGNORE)).all() and random.random() > 0.3:
                 continue
@@ -93,6 +97,11 @@ class Crops(torch.utils.data.Dataset):
             x, lab = x[:, :, ::-1], lab[:, ::-1]
         k = random.randrange(4)
         return torch.from_numpy(np.rot90(x, k, (1, 2)).copy()), torch.from_numpy(np.rot90(lab, k).copy())
+
+
+def read_tile(f) -> np.ndarray:
+    with rasterio.open(f) as src:
+        return src.read()
 
 
 def tile_info(districts) -> pd.DataFrame:
@@ -160,8 +169,10 @@ def loss_fn(logits, lab, pos_weight=5.0):
 
 def train(files, inputs, a, dev) -> UNet:
     model = UNet(len(inputs), a.base).to(dev)
-    dl = torch.utils.data.DataLoader(Crops(files, inputs, a.crop, a.steps * a.batch), batch_size=a.batch,
-                                     num_workers=a.workers, persistent_workers=a.workers > 0)
+    dl = torch.utils.data.DataLoader(Crops(files, inputs, a.crop, a.steps * a.batch, a.cache), batch_size=a.batch,
+                                     num_workers=a.workers, persistent_workers=a.workers > 0,
+                                     # fork shares the cached tiles with workers; Python 3.14+ defaults to forkserver, which copies them
+                                     multiprocessing_context="fork" if a.cache and a.workers > 0 else None)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * a.steps)
     for ep in range(a.epochs):
@@ -170,7 +181,9 @@ def train(files, inputs, a, dev) -> UNet:
         for x, lab in dl:
             x, lab = x.to(dev, non_blocking=True), lab.to(dev, non_blocking=True)
             # Full precision: fp16 gives NaN on GTX 16xx cards, and they have no tensor cores to gain from it.
-            loss = loss_fn(model(x), lab)
+            with torch.autocast(dev.type, torch.bfloat16, enabled=a.amp):
+                out = model(x)
+            loss = loss_fn(out.float(), lab)
             if not torch.isfinite(loss):
                 raise SystemExit(f"loss is {loss.item()} in epoch {ep + 1}: stopping instead of training on NaN")
             opt.zero_grad(set_to_none=True)
@@ -183,7 +196,7 @@ def train(files, inputs, a, dev) -> UNet:
 
 
 @torch.no_grad()
-def predict_tiles(model, files, inputs, out_dir: Path, dev, tol=2) -> dict:
+def predict_tiles(model, files, inputs, out_dir: Path, dev, tol=2, amp=False) -> dict:
     """Predict whole tiles, write uint8 probability tiles + one mosaic per district, return summed hit counts."""
     model.eval()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -193,7 +206,8 @@ def predict_tiles(model, files, inputs, out_dir: Path, dev, tol=2) -> dict:
             a, profile = src.read(), src.profile
         lab = torch.from_numpy(a[-1].astype("uint8"))[None].to(dev)
         x = torch.from_numpy(prep(a, inputs))[None].to(dev)
-        prob = torch.sigmoid(model(x))
+        with torch.autocast(dev.type, torch.bfloat16, enabled=amp):
+            prob = torch.sigmoid(model(x).float())
         for k, v in counts(prob, lab, tol).items():
             total[k] = total.get(k, 0) + v
         img = (prob[0] * 254).round().byte()
@@ -227,10 +241,14 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--tol", type=int, default=2)
     ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--amp", action="store_true", help="bf16 mixed precision; needs A100/L4/H100-class GPU (not T4, not GTX 16xx)")
+    ap.add_argument("--cache", action="store_true", help="keep all tiles in RAM (~10 MB each) instead of reading crops from disk")
     ap.add_argument("--resume", action="store_true", help="skip folds already in this run's metrics.csv")
     a = ap.parse_args()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if a.amp and not (dev.type == "cuda" and torch.cuda.get_device_capability()[0] >= 8):
+        raise SystemExit("--amp needs a GPU with native bf16 (A100, L4, H100...); leave it off on T4 / GTX 16xx")
     inputs = [b for b in INPUTS if b not in a.drop]
     run = a.run or f"{a.cv}_{'-'.join(a.districts)}" + (f"_no-{'-'.join(a.drop)}" if a.drop else "")
     out = OUT / run
@@ -255,7 +273,7 @@ def main():
         test = tiles[tiles.fold == fold]
         print(f"fold {fold}: train {len(tiles) - len(test)} tiles, test {len(test)} ({', '.join(test.district.unique())})")
         model = train(list(tiles.file[tiles.fold != fold]), inputs, a, dev)
-        c = predict_tiles(model, list(test.file), inputs, out / f"fold{fold}", dev, a.tol)
+        c = predict_tiles(model, list(test.file), inputs, out / f"fold{fold}", dev, a.tol, a.amp)
         rows.append({"fold": fold, "test": "+".join(test.district.unique()), **scores(c), **c})
         print("  ", scores(c), flush=True)
         pd.DataFrame(rows).to_csv(out / "metrics.csv", index=False)  # after every fold, so a crash keeps the rest

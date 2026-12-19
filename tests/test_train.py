@@ -43,3 +43,20 @@ def test_unet_shape_and_loss_runs():
     out = m(x)
     assert out.shape == (2, 64, 64)
     loss_fn(out, lab).backward()
+
+
+def test_cached_crops_match_disk_crops(tmp_path):
+    import random
+    import rasterio
+    from nepal_roads.chips import INPUTS, TILE
+    from nepal_roads.train import Crops
+    a = np.random.rand(len(INPUTS) + 1, TILE, TILE).astype("float32")
+    a[-1] = np.random.randint(0, 2, (TILE, TILE))  # every crop has roads, so no crop is rejected at random
+    f = tmp_path / "tile_r000_c000.tif"
+    with rasterio.open(f, "w", driver="GTiff", width=TILE, height=TILE, count=len(a), dtype="float32") as dst:
+        dst.write(a)
+    out = []
+    for cache in (False, True):
+        random.seed(1)
+        out.append(Crops([f], INPUTS, 64, 3, cache)[0])
+    assert torch.equal(out[0][0], out[1][0]) and torch.equal(out[0][1], out[1][1])
